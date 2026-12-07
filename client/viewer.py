@@ -41,8 +41,11 @@ class LocalViewer:
             "turnTimeoutMs": 5000,
             "obstacles": [],
             "oppStart": None,
+            "initialFrame": None,
             "frames": [],
             "endInfo": None,
+            "turnProgress": "idle",
+            "turnInProgress": None,
             "events": [],
         }
 
@@ -211,8 +214,19 @@ class LocalViewer:
             self._state["turnTimeoutMs"] = start.turn_timeout_ms
             self._state["obstacles"] = [list(c) for c in start.obstacles]
             self._state["oppStart"] = list(start.opp_start)
+            # The start message already contains both verified positions. Keep
+            # them visible while waiting for the first per-turn observation.
+            self._state["initialFrame"] = {
+                "t": 0,
+                "pos": list(start.pos),
+                "opp": list(start.opp_start),
+                "knownTrails": [],
+                "initial": True,
+            }
             self._state["frames"] = []
             self._state["endInfo"] = None
+            self._state["turnProgress"] = "waiting_first_turn"
+            self._state["turnInProgress"] = None
             self._state["events"].append(
                 {
                     "ts": ts,
@@ -220,6 +234,13 @@ class LocalViewer:
                     "message": f"Match {start.match_id} started as seat {start.you} at {list(start.pos)}",
                 }
             )
+            self._broadcast_locked()
+
+    def on_turn_started(self, turn: int) -> None:
+        """Expose that the client received a turn and is computing its action."""
+        with self._lock:
+            self._state["turnProgress"] = "thinking"
+            self._state["turnInProgress"] = int(turn)
             self._broadcast_locked()
 
     def on_turn(self, state: TurnState, chosen_action: str | None = None) -> None:
@@ -251,6 +272,8 @@ class LocalViewer:
             frame["chosenAction"] = chosen_action
         with self._lock:
             self._state["frames"].append(frame)
+            self._state["turnProgress"] = "awaiting_next_turn"
+            self._state["turnInProgress"] = None
             self._broadcast_locked()
 
     def on_match_end(
@@ -267,6 +290,8 @@ class LocalViewer:
         draw = winner is None
         with self._lock:
             self._state["status"] = "finished"
+            self._state["turnProgress"] = "finished"
+            self._state["turnInProgress"] = None
             self._state["endInfo"] = {
                 "matchId": self._state.get("matchId") or "",
                 "winner": winner,

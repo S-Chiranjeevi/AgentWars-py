@@ -601,14 +601,14 @@
           <div class="agent-badge a">A</div>
           <div>
             <div class="agent-name a">Agent A <span id="tagA"></span></div>
-            <div id="subA" class="agent-status">Active</div>
+            <div id="subA" class="agent-status">Waiting</div>
           </div>
         </div>
         <div class="vs-label">VS</div>
         <div class="agent-pill right">
           <div>
             <div class="agent-name b"><span id="tagB"></span> Agent B</div>
-            <div id="subB" class="agent-status">Active</div>
+            <div id="subB" class="agent-status">Waiting</div>
           </div>
           <div class="agent-badge b">B</div>
         </div>
@@ -781,18 +781,22 @@
       liveBtn.classList.toggle('active', frames.length > 0 && selectedIndex === maxIdx);
       updateSpectateControls();
 
-      const frame = frames[selectedIndex] || null;
+      const timelineFrame = frames[selectedIndex] || null;
+      const isInitialFrame = !timelineFrame && Boolean(state.initialFrame) && !state.endInfo;
+      const frame = timelineFrame || (isInitialFrame ? state.initialFrame : null);
       const finalBoard = state.endInfo && state.endInfo.finalBoard ? state.endInfo.finalBoard : null;
       const atFinalFrame = Boolean(frames.length === 0 || selectedIndex >= maxIdx);
       const showFinalOutcome = Boolean(state.endInfo && atFinalFrame);
-      const showFullBoard = Boolean(finalBoard && atFinalFrame && revealFinal);
+      const showFullBoard = Boolean(finalBoard && atFinalFrame && (revealFinal || frames.length === 0));
 
       revealBtn.style.display = (finalBoard && atFinalFrame) ? 'inline-block' : 'none';
       revealBtn.classList.toggle('active', showFullBoard);
 
       const tNum = showFullBoard ? finalBoard.t : (frame ? frame.t : 0);
       document.getElementById('turnCounter').textContent = String(tNum).padStart(2, '0');
-      document.getElementById('turnLabel').textContent = frames.length ? `${selectedIndex + 1} / ${frames.length}` : '0 / 0';
+      document.getElementById('turnLabel').textContent = frames.length
+        ? `${selectedIndex + 1} / ${frames.length}`
+        : (showFullBoard ? 'Final board' : isInitialFrame ? 'Starting position' : '0 / 0');
 
       const size = (showFullBoard ? finalBoard.size : state.size) || 9;
       const obstacles = new Set(((showFullBoard ? finalBoard.obstacles : state.obstacles) || []).map(([r, c]) => key(r, c)));
@@ -822,6 +826,13 @@
               m.className = 'masonry';
               m.innerHTML = BRICK_SVG;
               cell.appendChild(m);
+            }
+            if (isInitialFrame && oppPos && oppPos[0] === r && oppPos[1] === c) {
+              const oppSeat = you === 'A' ? 'B' : 'A';
+              const tok = document.createElement('div');
+              tok.className = 'token ' + (oppSeat === 'B' ? 'b' : 'a');
+              tok.textContent = oppSeat;
+              cell.appendChild(tok);
             }
             gridEl.appendChild(cell);
             continue;
@@ -902,13 +913,32 @@
         annSub.textContent = `${state.endInfo.reason} · Turn ${state.endInfo.t}`;
         document.getElementById('subA').textContent = state.endInfo.winner === 'A' ? 'Winner' : draw ? 'Draw' : 'Eliminated';
         document.getElementById('subB').textContent = state.endInfo.winner === 'B' ? 'Winner' : draw ? 'Draw' : 'Eliminated';
+      } else if (isInitialFrame) {
+        const thinking = state.turnProgress === 'thinking';
+        annTitle.textContent = thinking
+          ? `Agent thinking · Turn ${state.turnInProgress || 1}`
+          : 'Starting position';
+        annSub.textContent = thinking
+          ? 'The agent received its turn and is calculating an action.'
+          : 'Starting positions are confirmed · waiting for the first turn';
+        document.getElementById('subA').textContent = 'Ready';
+        document.getElementById('subB').textContent = 'Ready';
       } else if (frame) {
         const bufferedBehind = Math.max(0, maxIdx - selectedIndex);
         const speedLabel = spectateSpeedMs === 0 ? 'Instant' : `${(spectateSpeedMs / 1000).toFixed(1)}s/T`;
-        annTitle.textContent = `Spectating · Turn ${frame.t}`;
-        annSub.textContent = spectatePaused
-          ? `Paused${bufferedBehind > 0 ? ` (+${bufferedBehind} buffered)` : ''}`
-          : `${speedLabel}${bufferedBehind > 0 ? ` (+${bufferedBehind} buffered)` : ''}`;
+        const isLatest = selectedIndex >= maxIdx;
+        if (isLatest && state.turnProgress === 'thinking') {
+          annTitle.textContent = `Agent thinking · Turn ${state.turnInProgress || frame.t}`;
+          annSub.textContent = `Last confirmed board state: turn ${frame.t}`;
+        } else if (isLatest && state.turnProgress === 'awaiting_next_turn') {
+          annTitle.textContent = `Action submitted · Turn ${frame.t}`;
+          annSub.textContent = `Waiting for the next server update${frame.chosenAction ? ` · ${frame.chosenAction}` : ''}`;
+        } else {
+          annTitle.textContent = `Spectating · Turn ${frame.t}`;
+          annSub.textContent = spectatePaused
+            ? `Paused${bufferedBehind > 0 ? ` (+${bufferedBehind} buffered)` : ''}`
+            : `${speedLabel}${bufferedBehind > 0 ? ` (+${bufferedBehind} buffered)` : ''}`;
+        }
         document.getElementById('subA').textContent = 'Alive';
         document.getElementById('subB').textContent = 'Alive';
       } else {
@@ -916,7 +946,7 @@
         annSub.textContent = state.status || 'idle';
       }
 
-      if (frame) {
+      if (frame && !isInitialFrame) {
         document.getElementById('strikesVal').textContent = `${frame.strikes} / ${state.maxStrikes || 3}`;
         document.getElementById('posVal').textContent = myPos ? `[${myPos[0]}, ${myPos[1]}]` : `[${frame.pos[0]}, ${frame.pos[1]}]`;
         document.getElementById('oppVal').textContent = oppPos
@@ -931,6 +961,26 @@
               : 'None';
         document.getElementById('legalVal').textContent = (frame.legalMoves || []).join(', ') || 'none';
         document.getElementById('actionVal').textContent = frame.chosenAction || '-';
+      } else if (isInitialFrame && showFullBoard) {
+        document.getElementById('strikesVal').textContent = '—';
+        document.getElementById('posVal').textContent = myPos ? `[${myPos[0]}, ${myPos[1]}]` : '—';
+        document.getElementById('oppVal').textContent = oppPos ? `[${oppPos[0]}, ${oppPos[1]}]` : '—';
+        document.getElementById('bombVal').textContent = finalBoard.bombOwner
+          ? `Held by ${finalBoard.bombOwner}`
+          : finalBoard.placed
+            ? `Armed [${finalBoard.placed.pos[0]},${finalBoard.placed.pos[1]}]`
+            : finalBoard.pickup
+              ? 'At [4,4]'
+              : 'None';
+        document.getElementById('legalVal').textContent = '—';
+        document.getElementById('actionVal').textContent = '—';
+      } else if (isInitialFrame) {
+        document.getElementById('strikesVal').textContent = '—';
+        document.getElementById('posVal').textContent = `[${frame.pos[0]}, ${frame.pos[1]}]`;
+        document.getElementById('oppVal').textContent = `[${frame.opp[0]}, ${frame.opp[1]}]`;
+        document.getElementById('bombVal').textContent = '—';
+        document.getElementById('legalVal').textContent = 'Awaiting first turn';
+        document.getElementById('actionVal').textContent = '—';
       }
 
       const eventsEl = document.getElementById('events');

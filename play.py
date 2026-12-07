@@ -17,8 +17,11 @@ from pathlib import Path
 import time
 from typing import Any, Iterable, Optional
 
-from agentwars.agents.isolation_agent import IsolationMasterAgent
-from agentwars.core.memory import ExperienceMemory
+from agentwars.agents.isolation_agent import (
+    IsolationMasterAgent,
+    canonical_local_pattern,
+)
+from agentwars.core.memory import ActionStats, ExperienceMemory
 from agentwars.games.isolation_arena import (
     ALL_CELLS_MASK,
     BOMB_COUNTDOWNS,
@@ -52,7 +55,122 @@ def _init_tournament_memory() -> ExperienceMemory:
     mem = ExperienceMemory(str(LIVE_MEMORY_PATH))
     if not LIVE_MEMORY_PATH.exists() and ISOLATION_BOOK_PATH.exists():
         mem.load(str(ISOLATION_BOOK_PATH))
+    _train_unseen_replay_actions(mem)
     return mem
+
+
+def _record_replayed_outcome(
+    memory: ExperienceMemory,
+    state_key: Any,
+    action: Any,
+    winner: Optional[int],
+    player: int,
+    move_index: int,
+    total_moves: int,
+) -> None:
+    """Apply one previously unrecorded replay action using normal memory weights."""
+    c_key, c_action = memory.canonicalize(state_key, action)
+    state_map = memory._table.setdefault(memory._k(c_key), {})
+    stats = state_map.setdefault(memory._a(c_action), ActionStats())
+
+    if winner == player:
+        stats.wins += 1
+        stats.penalty = max(0.0, stats.penalty * 0.4)
+        if move_index < 4:
+            opening_weight = (4 - move_index) / 4.0
+            delta = 5.0 * opening_weight if stats.losses == 0 else 2.0 * opening_weight
+            stats.opening_bonus = min(50.0, stats.opening_bonus + delta)
+    elif winner == 0 or winner is None:
+        stats.draws += 1
+    else:
+        stats.losses += 1
+        recency_weight = (move_index + 1) / max(1, total_moves)
+        stats.penalty += 20.0 * (recency_weight ** 2)
+        if move_index == total_moves - 1:
+            stats.penalty += 25.0
+        if move_index < 3 and stats.losses >= 2 and stats.win_rate() < 0.35:
+            stats.penalty += 10.0
+        stats.opening_bonus = max(0.0, stats.opening_bonus * 0.5)
+
+
+def _train_unseen_replay_actions(memory: ExperienceMemory) -> int:
+    """Recover decisions omitted by older forced-move and tactical-bomb fast paths."""
+    if not LIVE_MATCHES_DIR.is_dir():
+        return 0
+
+    # Decide which records are missing against a snapshot before adding anything,
+    # so repeated local patterns across these replays are all counted once.
+    missing: list[tuple[Any, Any, Optional[int], int, int, int]] = []
+    for path in sorted(LIVE_MATCHES_DIR.glob("*.json")):
+        try:
+            match = json.loads(path.read_text(encoding="utf-8"))
+            player = int(match.get("my_player", 1))
+            winner = match.get("winner")
+            winner = int(winner) if winner is not None else None
+            turns = match.get("turns", [])
+            if not isinstance(turns, list):
+                continue
+            for index, turn in enumerate(turns):
+                if not isinstance(turn, dict):
+                    continue
+                state = turn.get("state", {})
+                if not isinstance(state, dict):
+                    continue
+                pos = state.get("pos")
+                internal = turn.get("internal_action")
+                if (
+                    not isinstance(pos, list)
+                    or len(pos) != 2
+                    or not isinstance(internal, list)
+                    or len(internal) != 2
+                ):
+                    continue
+                my_pos = int(pos[0]) * COLS + int(pos[1])
+                opp = state.get("opp")
+                if opp is not None and isinstance(opp, list) and len(opp) == 2:
+                    opp_pos = int(opp[0]) * COLS + int(opp[1])
+                elif int(turn.get("turn", 0)) == 1:
+                    opp_pos = int(match.get("opp_start", -1))
+                else:
+                    opp_pos = None
+                placed = state.get("placed")
+                placed_pos = placed.get("pos") if isinstance(placed, dict) else None
+                pb_cell = (
+                    int(placed_pos[0]) * COLS + int(placed_pos[1])
+                    if isinstance(placed_pos, list) and len(placed_pos) == 2
+                    else -1
+                )
+                action = (str(internal[0]), int(internal[1]))
+                known_trails = state.get("trails")
+                trails_mask = 0
+                if isinstance(known_trails, list):
+                    for cell in known_trails:
+                        if isinstance(cell, list) and len(cell) == 2:
+                            row, col = int(cell[0]), int(cell[1])
+                            if 0 <= row < 9 and 0 <= col < 9:
+                                trails_mask |= 1 << (row * COLS + col)
+                else:
+                    trails_mask = int(state.get("trail_mask", 0))
+                p_key, p_action = canonical_local_pattern(
+                    my_pos,
+                    int(state.get("obstacle_mask", 0)),
+                    trails_mask,
+                    pb_cell,
+                    opp_pos,
+                    action,
+                )
+                c_key, c_action = memory.canonicalize(p_key, p_action)
+                known = memory._table.get(memory._k(c_key), {}).get(memory._a(c_action))
+                if known is None or known.visits == 0:
+                    missing.append((p_key, p_action, winner, player, index, len(turns)))
+        except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+            continue
+
+    for state_key, action, winner, player, index, total in missing:
+        _record_replayed_outcome(memory, state_key, action, winner, player, index, total)
+    if missing:
+        memory.save(str(LIVE_MEMORY_PATH))
+    return len(missing)
 
 
 # Persistent state shared across all matches in a session.
@@ -232,30 +350,6 @@ def on_turn(
 
     my_r, my_c = state.pos
     my_pos = my_r * COLS + my_c
-
-    if len(legal_dirs) == 1 and not state.has_bomb:
-        # Instant forced return, while keeping BeliefTracker updated if needed
-        chosen_dir = legal_dirs[0]
-        agent: Optional[IsolationMasterAgent] = match_state.get("agent")
-        if agent is not None:
-            obs = _build_obs(state, match_state)
-            agent.belief.update(obs)
-            target = state.board.simulate_move(chosen_dir)
-            internal_action: InternalAction = ("move", target[0] * COLS + target[1])
-            sdk_action = move(chosen_dir)
-            _record_live_decision(
-                state,
-                match_state,
-                obs,
-                internal_action,
-                sdk_action,
-                legal_dirs,
-                started,
-                0.0,
-                "forced_single_legal_move",
-            )
-            return sdk_action
-        return move(chosen_dir)
 
     agent = match_state["agent"]
     obs = _build_obs(state, match_state)

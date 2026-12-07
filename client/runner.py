@@ -208,6 +208,7 @@ async def _run_loop(
                             if active_board is None:
                                 continue
                             state = _parse_turn(msg, active_board)
+                            viewer.on_turn_started(state.t)
                             action = await _maybe_await(
                                 on_turn(state, active_match_state, tournament_state)
                             )

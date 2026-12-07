@@ -617,6 +617,27 @@ class IsolationMasterAgent(BaseAgent):
             self.memory.record_game(combined, winner=winner, my_player=my_player)
         self._match_history.clear()
 
+    def _remember_action(
+        self, state: IsolationArenaState, action: Action, my_player: int
+    ) -> None:
+        """Record both exact visible states and reusable local patterns for every route."""
+        my_pos = state.pos_a if my_player == 1 else state.pos_b
+        opp_pos = state.pos_b if my_player == 1 else state.pos_a
+        opp_visible = (
+            bool(VIEW_MASKS[my_pos] & (1 << opp_pos)) or state.turn == 1
+        )
+        if opp_visible:
+            self._match_history.append((state.state_key(), action, my_player))
+        p_key, p_act = canonical_local_pattern(
+            my_pos,
+            state.obstacles,
+            state.trails,
+            state.placed_bomb_cell,
+            opp_pos if opp_visible else None,
+            action,
+        )
+        self._match_history.append((p_key, p_act, my_player))
+
     def _is_proven_local_mistake(self, key: Hashable, action: Any) -> bool:
         """Require >=2 pure-loss games before hard-banning an abstract 5x5 local pattern."""
         bucket = self.memory._table.get(repr(key))
@@ -637,8 +658,12 @@ class IsolationMasterAgent(BaseAgent):
             return 0.0
         if st.wins == 0 and st.draws == 0 and st.losses >= 2:
             return -35.0
+        if st.wins == 0 and st.draws == 0 and st.losses == 1:
+            # One logged loss is a caution signal, not a hard ban. Fatal and
+            # late-game mistakes carry more weight than an ordinary loss.
+            return -min(18.0, 7.0 + st.penalty * 0.25)
         bias = st.score_bias()
-        return max(-10.0, bias * 0.35) if bias < 0.0 else min(1.5, bias * 0.08)
+        return max(-12.0, bias * 1.5) if bias < 0.0 else min(1.5, bias * 0.08)
 
     def _check_time(self) -> None:
         if time.perf_counter() >= self._deadline:
@@ -856,6 +881,8 @@ class IsolationMasterAgent(BaseAgent):
         if not actions:
             raise ValueError("No valid actions available")
         if len(actions) == 1:
+            if isinstance(state, IsolationArenaState):
+                self._remember_action(state, actions[0], state.current_player())
             self.last_search = SearchMetrics(
                 engine="isolation-id", nodes=0, completed_depth=0, iterations=0,
                 elapsed_seconds=time.perf_counter() - start,
@@ -889,6 +916,7 @@ class IsolationMasterAgent(BaseAgent):
                     best_bomb_score = b_score
 
         if best_bomb_act is not None and best_bomb_score >= 120.0:
+            self._remember_action(state, best_bomb_act, my_player)
             self.last_search = SearchMetrics(
                 engine="isolation-bomb-trap", nodes=1, completed_depth=1, iterations=1,
                 elapsed_seconds=time.perf_counter() - start,
@@ -896,7 +924,9 @@ class IsolationMasterAgent(BaseAgent):
             return best_bomb_act
 
         if not move_actions:
-            return best_bomb_act if best_bomb_act is not None else actions[0]
+            chosen = best_bomb_act if best_bomb_act is not None else actions[0]
+            self._remember_action(state, chosen, my_player)
+            return chosen
 
         # 2. Avoid active own/opponent bomb blasts AND known ExperienceMemory mistakes
         root_key = state.state_key()
@@ -972,6 +1002,7 @@ class IsolationMasterAgent(BaseAgent):
                 for cd in (2, 3, 4, 5):
                     opp_actions.append(("bomb", cd))
             if not opp_actions:
+                self._remember_action(state, search_moves[0], my_player)
                 return search_moves[0]
 
             root_actions = list(search_moves)
@@ -1031,21 +1062,22 @@ class IsolationMasterAgent(BaseAgent):
                 except _SearchTimeout:
                     break
 
-        if best_bomb_act is not None and best_bomb_score > 45.0 and best_value < 130.0:
-            best_action = best_bomb_act
+        if best_bomb_act is not None and best_bomb_score > 45.0:
+            bomb_bias = 0.0
+            if self.memory._table:
+                p_key, p_act = canonical_local_pattern(
+                    my_pos,
+                    state.obstacles,
+                    state.trails,
+                    state.placed_bomb_cell,
+                    opp_vis_for_pat,
+                    best_bomb_act,
+                )
+                bomb_bias = self._learned_pattern_bias(p_key, p_act)
+            if best_value < 130.0 + bomb_bias:
+                best_action = best_bomb_act
 
-        # Record exact state (when opponent visible) and D4-canonical 5x5 local pattern
-        p_key, p_act = canonical_local_pattern(
-            my_pos,
-            state.obstacles,
-            state.trails,
-            state.placed_bomb_cell,
-            opp_vis_for_pat,
-            best_action,
-        )
-        if opp_visible:
-            self._match_history.append((root_key, best_action, my_player))
-        self._match_history.append((p_key, p_act, my_player))
+        self._remember_action(state, best_action, my_player)
 
         self.last_search = SearchMetrics(
             engine="isolation-id",
@@ -1152,7 +1184,8 @@ class IsolationMasterAgent(BaseAgent):
                     (state.pos_b if my_player == 1 else state.pos_a) if opp_visible_r else None,
                     my_act,
                 )
-                row_score += self._learned_pattern_bias(p_k, p_a) * 0.25
+                if abs(row_score) < WIN_SCORE * 0.9:
+                    row_score += self._learned_pattern_bias(p_k, p_a)
 
             if row_score > best_row_score:
                 best_row_score = row_score
@@ -1224,6 +1257,16 @@ class IsolationMasterAgent(BaseAgent):
             score = hidden_worst * 0.65 + weighted / total_weight * 0.35
             if contest_pickup and my_action[1] == CENTER_CELL:
                 score += 24.0
+            if abs(score) < WIN_SCORE * 0.9 and self.memory._table:
+                p_k, p_a = canonical_local_pattern(
+                    state.pos_a if my_player == 1 else state.pos_b,
+                    state.obstacles,
+                    state.trails,
+                    state.placed_bomb_cell,
+                    None,
+                    my_action,
+                )
+                score += self._learned_pattern_bias(p_k, p_a)
             if score > best_score:
                 best_action, best_score = my_action, score
         return best_action, best_score
