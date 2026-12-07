@@ -4,5 +4,6 @@ __pycache__/
 .venv/
 venv/
 .env
+/data/
 .DS_Store
 *.log

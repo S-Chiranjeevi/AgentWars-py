@@ -1,0 +1,98 @@
+{
+  "feature_names": [
+    "deg1",
+    "dead_end",
+    "low_mob",
+    "center_dist",
+    "bomb_pickup_pull",
+    "edge",
+    "blast_hazard",
+    "approach_me",
+    "momentum"
+  ],
+  "prototypes": {
+    "tactical": [
+      1.90372,
+      -3.29878,
+      -1.26415,
+      3.89027,
+      1.12283,
+      -0.18677,
+      -3.5,
+      1.56332,
+      0.74218
+    ],
+    "aggressive_bomb": [
+      6.58017,
+      -0.86339,
+      -0.06514,
+      0.03078,
+      10.8594,
+      -1.30351,
+      -3.5,
+      2.15493,
+      0.59411
+    ],
+    "mobility": [
+      13.08744,
+      -1.28378,
+      -0.61949,
+      -0.51341,
+      -0.68372,
+      -1.10535,
+      -3.5,
+      1.46988,
+      0.72042
+    ],
+    "random": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "prior": {
+    "tactical": 0.4,
+    "aggressive_bomb": 0.25,
+    "mobility": 0.25,
+    "random": 0.1
+  },
+  "metadata": {
+    "games_per_archetype": 120,
+    "epochs": 45,
+    "metrics": {
+      "tactical": {
+        "val_nll": 1.2144,
+        "val_top1": 0.5049,
+        "val_top3": 0.8571,
+        "samples": 3404
+      },
+      "aggressive_bomb": {
+        "val_nll": 0.7777,
+        "val_top1": 0.6958,
+        "val_top3": 0.932,
+        "samples": 2057
+      },
+      "mobility": {
+        "val_nll": 0.6788,
+        "val_top1": 0.7276,
+        "val_top3": 0.9502,
+        "samples": 2006
+      }
+    },
+    "fog_filter_eval": {
+      "hidden_turns": 705.0,
+      "avg_true_cell_prob": 0.2114,
+      "avg_uniform_prob": 0.1109,
+      "prob_lift_vs_uniform": 1.91,
+      "radius1_prob_mass": 0.5123,
+      "top3_hidden_hit_rate": 0.5007,
+      "hidden_trail_recall": 0.8054
+    }
+  }
+}

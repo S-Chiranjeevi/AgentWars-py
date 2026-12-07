@@ -4,6 +4,8 @@ Official Python starter repository for **IEEE BIT CIS AgentWars: Isolation Arena
 
 > **Important:** **DO NOT modify `client/`**. All your bot logic belongs in `play.py` (or helper modules you import from `play.py`).
 
+This fork connects the team's `IsolationMasterAgent` to the official Python SDK. The SDK client remains unchanged; the agent implementation is in `agentwars/` and the callback bridge is in `play.py`.
+
 ## Setup
 
 Requires Python 3.10+ and `websockets>=12.0`:
@@ -18,7 +20,7 @@ pip install -r requirements.txt
 
 ```bash
 # Syntax / compile check
-python3 -m py_compile play.py client/*.py
+python -m compileall -q play.py client agentwars
 
 # Run your agent (TEAM_TOKEN is required)
 TEAM_TOKEN=<your-team-token> python3 play.py
@@ -29,6 +31,8 @@ TEAM_TOKEN=<your-team-token> SERVER_URL=ws://<host>:8080/ws/agent python3 play.p
 # Profile agent-only setup_match / on_turn / on_match_end CPU & memory cost
 TEAM_TOKEN=<your-team-token> python3 -m client.profile --matches 5 --server ws://localhost:8080/ws/agent
 ```
+
+For the AgentWars tournament server, copy `.env.example` to `.env`, set `TEAM_TOKEN` locally, and run `python play.py`. The `.env` file, learned memory, and match replay logs are excluded from Git. Replay records capture the agent's observed board, legal directions, chosen action, and search metrics for post-match review.
 
 ## Configuration (Environment Variables)
 
