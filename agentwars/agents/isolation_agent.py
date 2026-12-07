@@ -172,15 +172,8 @@ class IsolationOpponentModel:
         self.prev_my_pos = obs.my_pos
 
     def profile(self) -> tuple[float, float]:
-        """Return adaptive (worst_weight, vor_scale) tuned to observed opponent style."""
-        if self.observations < 3:
-            return 0.65, 12.0
-        agg = self.approach_events / self.observations
-        if agg >= 0.55:
-            return 0.72, 13.5
-        if agg <= 0.25:
-            return 0.56, 12.0
-        return 0.65, 12.0
+        """Return the tested cautious maximin / expected-value blend weights."""
+        return 0.82, 12.0
 
 
 class BeliefTracker:
